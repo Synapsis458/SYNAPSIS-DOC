@@ -1,0 +1,14 @@
+# Configuración de Netlify para la Caja de Herramientas Docente
+# Es un sitio estático: no hay build, solo se sirven los archivos tal cual.
+
+[build]
+  publish = "."
+  command = ""
+
+# Cabeceras de seguridad básicas para todo el sitio
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "SAMEORIGIN"
+    Referrer-Policy = "strict-origin-when-cross-origin"
