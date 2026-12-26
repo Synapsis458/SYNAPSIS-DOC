@@ -213,9 +213,15 @@
         <input type="radio" name="print_scope" value="current" checked class="mt-0.5" onchange="renderExportChecks()">
         <span><strong>Solo el estudiante actual</strong><br><span class="text-xs text-slate-500" id="print-current-name"></span></span>
       </label>
+      <label id="scope-aula-label" class="hidden items-start gap-3 p-3 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50">
+        <input type="radio" name="print_scope" value="aula" class="mt-0.5" onchange="renderExportChecks()">
+        <span class="flex-1"><strong>Solo un aula</strong> (un archivo con sus fichas)
+          <select id="exp-aula" onchange="document.querySelector('input[name=print_scope][value=aula]').checked=true;renderExportChecks()" class="mt-1.5 w-full px-2 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500/20"></select>
+        </span>
+      </label>
       <label class="flex items-start gap-3 p-3 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50">
         <input type="radio" name="print_scope" value="all" class="mt-0.5" onchange="renderExportChecks()">
-        <span><strong>Todas las fichas del aula</strong> (un solo archivo)<br><span class="text-xs text-slate-500" id="print-all-count"></span></span>
+        <span><strong>Todas las fichas</strong> (todas las aulas, un solo archivo)<br><span class="text-xs text-slate-500" id="print-all-count"></span></span>
       </label>
       <label class="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" id="exp-ejemplos" onchange="renderExportChecks()"> Incluir las fichas de ejemplo al exportar todas</label>
       <div>
@@ -262,6 +268,7 @@
         <i data-icon="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
         <input type="search" id="student-search" oninput="renderStudentList()" placeholder="Buscar estudiante..." class="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500">
       </div>
+      <select id="aula-filtro" onchange="setAulaFiltro(this.value)" title="Mostrar solo un aula" class="hidden w-full px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"></select>
     </div>
 
     <div id="student-list" class="flex-1 overflow-y-auto p-3 space-y-1.5"></div>
@@ -2364,19 +2371,44 @@ function slug(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u03
    ========================================================= */
 function exportList() {
   const scope = (document.querySelector('input[name="print_scope"]:checked') || {}).value || 'current';
-  return scope === 'all' ? sortedStudents().filter(s => !s.nombres.startsWith('EJEMPLO') || document.getElementById('exp-ejemplos').checked) : [currentStudent()].filter(Boolean);
+  if (scope === 'current') return [currentStudent()].filter(Boolean);
+  const incEj = document.getElementById('exp-ejemplos').checked;
+  let arr = sortedStudents().filter(s => !s.nombres.startsWith('EJEMPLO') || incEj);
+  if (scope === 'aula') {
+    const k = (document.getElementById('exp-aula') || {}).value || '';
+    arr = arr.filter(s => aulaKey(s) === k);
+  }
+  return arr;
 }
 function exportFilename(list, ext) {
   const s = list[0];
   if (list.length === 1) return `Anexo3_${slug(s.nombres.replace(/^EJEMPLO - /, 'EJEMPLO_'))}_${s.anio}.${ext}`;
-  const grados = new Set(list.map(x => slug(x.grado)));
-  return `Anexo3_Fichas_${grados.size === 1 ? slug(s.grado || 'aula') : 'Aula'}_${s.anio}.${ext}`;
+  const aulas = new Set(list.map(aulaKey));
+  if (aulas.size === 1) {
+    const label = list.reduce((m, x) => ((x.grado || '').trim().length > m.length ? (x.grado || '').trim() : m), '');
+    return `Anexo3_Fichas_${slug(label || 'aula')}_${s.anio}.${ext}`;
+  }
+  return `Anexo3_Fichas_Todas_las_aulas_${s.anio}.${ext}`;
 }
 function openPrintModal() {
   saveCurrentStudent(false);
   const s = currentStudent();
   document.getElementById('print-current-name').textContent = (s && s.nombres.trim()) || 'Sin nombre';
   document.getElementById('print-all-count').textContent = `${students.length} ficha${students.length !== 1 ? 's' : ''}, en orden alfabético`;
+  // Opción "Solo un aula": solo si hay 2+ aulas reales (sin contar ejemplos)
+  const aulas = aulasDe(students.filter(x => !(x.nombres || '').startsWith('EJEMPLO')));
+  const lbl = document.getElementById('scope-aula-label');
+  const sel = document.getElementById('exp-aula');
+  if (lbl && sel && aulas.length >= 2) {
+    sel.innerHTML = aulas.map(a => `<option value="${esc(a.key)}">${esc(a.label)} · ${a.count} ficha${a.count !== 1 ? 's' : ''}</option>`).join('');
+    const ck = s ? aulaKey(s) : ''; // preselecciona el aula del estudiante actual
+    sel.value = aulas.some(a => a.key === ck) ? ck : aulas[0].key;
+    lbl.classList.remove('hidden'); lbl.classList.add('flex');
+  } else if (lbl) {
+    lbl.classList.add('hidden'); lbl.classList.remove('flex');
+    const aullRadio = document.querySelector('input[name=print_scope][value=aula]');
+    if (aullRadio && aullRadio.checked) (document.querySelector('input[name=print_scope][value=current]') || {}).checked = true;
+  }
   renderExportChecks();
   openModal('print-modal');
 }
@@ -2786,6 +2818,45 @@ function sortedStudents() {
     return an.localeCompare(bn, 'es', { sensitivity: 'base' });
   });
 }
+/* =========================================================
+   AULAS — agrupar y filtrar por grado y sección
+   El "aula" es el campo Grado y sección de cada ficha. Se
+   normaliza (sin tildes, comillas ni espacios de más) para
+   que variantes del mismo grado caigan en la misma aula.
+   ========================================================= */
+function aulaKey(s) {
+  const g = String((s && s.grado) || '').trim();
+  if (!g) return '';
+  return g.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[“”"'`]/g, '').replace(/[^a-z0-9ñ]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+// Devuelve las aulas presentes en una lista: [{key,label,count}], ordenadas.
+function aulasDe(list) {
+  const m = new Map();
+  (list || []).forEach(s => {
+    const k = aulaKey(s);
+    const g = (String((s && s.grado) || '').replace(/\s+/g, ' ').trim()) || 'Sin grado';
+    if (!m.has(k)) m.set(k, { key: k, label: g, count: 0 });
+    const e = m.get(k); e.count++;
+    if (g.length > e.label.length) e.label = g; // conserva la etiqueta más completa
+  });
+  return [...m.values()].sort((a, b) => a.label.localeCompare(b.label, 'es', { numeric: true }));
+}
+function aulaFiltro() { return (typeof window.__aulaFiltro === 'string') ? window.__aulaFiltro : ''; }
+function setAulaFiltro(v) { window.__aulaFiltro = v || ''; renderStudentList(); }
+// Pinta/oculta el selector de aula de la barra lateral (solo con 2+ aulas).
+function renderAulaFiltro(aulas) {
+  const sel = document.getElementById('aula-filtro');
+  if (!sel) return;
+  if (!aulas || aulas.length < 2) { sel.classList.add('hidden'); if (aulaFiltro()) window.__aulaFiltro = ''; return; }
+  const cur = aulaFiltro();
+  const valid = aulas.some(a => a.key === cur) ? cur : '';
+  window.__aulaFiltro = valid;
+  sel.innerHTML = `<option value="">📚 Todas las aulas (${aulas.length})</option>` +
+    aulas.map(a => `<option value="${esc(a.key)}">${esc(a.label)} · ${a.count}</option>`).join('');
+  sel.value = valid;
+  sel.classList.remove('hidden');
+}
 function studentItemHtml(s) {
   const active = s.id === currentStudentId;
   const p = completion(s);
@@ -2803,29 +2874,48 @@ function studentItemHtml(s) {
 function renderStudentList() {
   const listEl = document.getElementById('student-list');
   const q = normName(document.getElementById('student-search').value);
-  const filtered = sortedStudents().filter(s => normName(s.nombres).includes(q) || (s.codigo || '').includes(q));
+  let filtered = sortedStudents().filter(s => normName(s.nombres).includes(q) || (s.codigo || '').includes(q));
   document.getElementById('student-count').textContent = `${students.length} estudiante${students.length !== 1 ? 's' : ''}`;
+
+  const esArea = rolAreaInfo().isArea;
+  // Aulas reales del docente (sin las fichas de ejemplo) para decidir si hay varias
+  const aulas = aulasDe(students.filter(s => !(s.nombres || '').startsWith('EJEMPLO')));
+  const multiAula = aulas.length >= 2;
+  renderAulaFiltro(esArea ? [] : aulas); // el filtro no aplica en modo área (ya agrupa por grado)
+
+  // Filtro por aula elegido en la barra lateral (solo modo normal)
+  const fa = esArea ? '' : aulaFiltro();
+  if (fa) filtered = filtered.filter(s => aulaKey(s) === fa);
+
   if (filtered.length === 0) {
-    listEl.innerHTML = `<p class="text-xs text-slate-400 text-center py-6">No se encontraron estudiantes</p>`;
+    listEl.innerHTML = `<p class="text-xs text-slate-400 text-center py-6">No se encontraron estudiantes${fa ? ' en esta aula' : ''}</p>`;
     return;
   }
-  // En modo área (docente de área / Educación Física) se agrupan por grado y sección en desplegables
-  if (rolAreaInfo().isArea) {
+
+  // Se agrupa por aula en modo área, o cuando hay varias aulas y no se está viendo una sola
+  const agrupar = esArea || (multiAula && !fa);
+  if (agrupar) {
     const prevOpen = {};
     listEl.querySelectorAll('details[data-grp]').forEach(d => prevOpen[d.dataset.grp] = d.open);
     const firstRender = !Object.keys(prevOpen).length;
     const searching = q.length > 0;
-    const groups = new Map();
-    filtered.forEach(s => { const g = (s.grado || '').trim() || 'Sin grado'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(s); });
-    const keys = [...groups.keys()].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+    const groups = new Map(); // key normalizada -> { label, arr }
+    filtered.forEach(s => {
+      const k = aulaKey(s);
+      const g = (s.grado || '').replace(/\s+/g, ' ').trim() || 'Sin grado';
+      if (!groups.has(k)) groups.set(k, { label: g, arr: [] });
+      const e = groups.get(k); e.arr.push(s);
+      if (g.length > e.label.length) e.label = g;
+    });
+    const keys = [...groups.keys()].sort((a, b) => groups.get(a).label.localeCompare(groups.get(b).label, 'es', { numeric: true }));
     const act = students.find(x => x.id === currentStudentId);
-    const actGrado = act ? ((act.grado || '').trim() || 'Sin grado') : null;
-    listEl.innerHTML = keys.map(g => {
-      const arr = groups.get(g);
-      const open = searching ? true : (firstRender ? (g === actGrado || keys.length === 1) : !!prevOpen[g]);
-      return `<details data-grp="${esc(g)}"${open ? ' open' : ''} class="mb-1.5 border border-slate-200 rounded-xl overflow-hidden">
+    const actKey = act ? aulaKey(act) : null;
+    listEl.innerHTML = keys.map(k => {
+      const { label, arr } = groups.get(k);
+      const open = searching ? true : (firstRender ? (k === actKey || keys.length === 1) : !!prevOpen[k]);
+      return `<details data-grp="${esc(k)}"${open ? ' open' : ''} class="mb-1.5 border border-slate-200 rounded-xl overflow-hidden">
         <summary class="cursor-pointer select-none px-2.5 py-2 bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-slate-700 flex items-center justify-between gap-2">
-          <span class="truncate">${esc(g)}</span>
+          <span class="truncate">${esc(label)}</span>
           <span class="shrink-0 px-1.5 py-0.5 rounded-full bg-slate-200 text-slate-600 text-[10px] font-semibold">${arr.length}</span>
         </summary>
         <div class="p-1.5 space-y-1.5">${arr.map(studentItemHtml).join('')}</div>
